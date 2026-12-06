@@ -103,11 +103,12 @@ jobs:
             sound/soc/qcom/qdsp6/q6prm-clocks.o
 
       - name: Dry-run patch against mainline (advisory)
-        if: always()
-        continue-on-error: true
+        if: success()
         run: |
           git clone --depth=1 \
             https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git \
             /tmp/linux-mainline
-          git -C /tmp/linux-mainline apply --check \
-            "$GITHUB_WORKSPACE/patches/xps9345-hibernation.patch"
+          if ! git -C /tmp/linux-mainline apply --check \
+            "$GITHUB_WORKSPACE/patches/xps9345-hibernation.patch"; then
+            echo "::warning::Some hunks differ on upstream mainline (expected, patch targets Ubuntu 26.04 resolute)."
+          fi
