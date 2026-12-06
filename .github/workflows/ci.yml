@@ -43,7 +43,7 @@ jobs:
 
       - name: Shallow clone Ubuntu 26.04 (resolute) kernel tree
         run: |
-          git clone --depth=1 --branch master \
+          git clone --depth=1 --branch master-next \
             https://git.launchpad.net/~ubuntu-kernel/ubuntu/+source/linux/+git/resolute \
             /tmp/linux
 
