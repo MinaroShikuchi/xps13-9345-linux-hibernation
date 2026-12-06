@@ -29,7 +29,7 @@ jobs:
           git apply --stat patches/xps9345-hibernation.patch
 
   patch-and-compile-check:
-    name: Patch & ARM64 compile check (linux-7.0.y)
+    name: Patch & ARM64 compile check (Ubuntu 26.04 resolute)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -41,13 +41,13 @@ jobs:
             bc bison flex libssl-dev libelf-dev \
             gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
 
-      - name: Shallow clone upstream linux-7.0.y
+      - name: Shallow clone Ubuntu 26.04 (resolute) kernel tree
         run: |
-          git clone --depth=1 --branch linux-7.0.y \
-            https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git \
+          git clone --depth=1 --branch master \
+            https://git.launchpad.net/~ubuntu-kernel/ubuntu/+source/linux/+git/resolute \
             /tmp/linux
 
-      - name: Verify patch applies cleanly to linux-7.0.y
+      - name: Verify patch applies cleanly to Ubuntu resolute kernel
         working-directory: /tmp/linux
         run: |
           git apply --check "$GITHUB_WORKSPACE/patches/xps9345-hibernation.patch"
