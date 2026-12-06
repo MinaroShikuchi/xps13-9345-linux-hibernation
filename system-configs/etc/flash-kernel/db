@@ -1,0 +1,10 @@
+# To override fields include the Machine field and the fields you wish to
+# override.
+#
+# Restrict flash-kernel to Ubuntu's dpkg-managed '-generic' kernels so custom
+# source-built '-hibernation' kernels do not fail dpkg-query package lookup.
+
+Machine: Dell XPS 13 9345
+Kernel-Flavors: generic
+DTB-Id: qcom/x1e80100-dell-xps13-9345.dtb
+
