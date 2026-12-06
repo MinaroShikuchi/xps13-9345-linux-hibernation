@@ -6,7 +6,7 @@ on:
   pull_request:
     branches: [main]
   schedule:
-    # Weekly check against latest upstream stable 7.0.y & mainline
+    # Weekly check against latest Ubuntu resolute linux-source & mainline
     - cron: "0 6 * * 1"
   workflow_dispatch:
 
@@ -38,20 +38,33 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison flex libssl-dev libelf-dev \
-            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+            bc bison flex libssl-dev libelf-dev libdw-dev \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            curl xz-utils bzip2
 
-      - name: Shallow clone Ubuntu 26.04 (resolute) kernel tree
+      - name: Download Ubuntu 26.04 (resolute) linux-source-7.0.0
         run: |
-          git clone --depth=1 --branch master-next \
-            https://git.launchpad.net/~ubuntu-kernel/ubuntu/+source/linux/+git/resolute \
-            /tmp/linux
+          BASE_URL="http://archive.ubuntu.com/ubuntu"
+          PKG_PATH=""
+          for pocket in resolute-updates resolute-security resolute; do
+            PKG_PATH=$(curl -fsSL "${BASE_URL}/dists/${pocket}/main/binary-amd64/Packages.gz" \
+              | gzip -dc \
+              | awk '/^Package: linux-source-7\.0\.0$/,/^$/ { if ($1=="Filename:") print $2 }' \
+              | tail -n 1)
+            [ -n "$PKG_PATH" ] && break
+          done
+          echo "Downloading ${BASE_URL}/${PKG_PATH}"
+          test -n "$PKG_PATH"
+          curl -fsSL "${BASE_URL}/${PKG_PATH}" -o /tmp/linux-source.deb
+          dpkg-deb -x /tmp/linux-source.deb /tmp/linux-pkg
+          tar -xjf /tmp/linux-pkg/usr/src/linux-source-*.tar.bz2 -C /tmp
+          mv /tmp/linux-source-* /tmp/linux
 
-      - name: Verify patch applies cleanly to Ubuntu resolute kernel
+      - name: Verify patch applies cleanly
         working-directory: /tmp/linux
         run: |
-          git apply --check "$GITHUB_WORKSPACE/patches/xps9345-hibernation.patch"
-          git apply "$GITHUB_WORKSPACE/patches/xps9345-hibernation.patch"
+          patch --dry-run -p1 < "$GITHUB_WORKSPACE/patches/xps9345-hibernation.patch"
+          patch -p1 < "$GITHUB_WORKSPACE/patches/xps9345-hibernation.patch"
 
       - name: Configure ARM64 kernel
         working-directory: /tmp/linux
