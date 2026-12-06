@@ -94,6 +94,8 @@ jobs:
             drivers/tty/serial/qcom_geni_serial.o \
             drivers/soc/qcom/smp2p.o \
             drivers/soc/qcom/apr.o \
+            drivers/spmi/spmi-pmic-arb.o \
+            drivers/thermal/qcom/qcom-spmi-temp-alarm.o \
             drivers/remoteproc/qcom_q6v5_pas.o \
             drivers/pinctrl/qcom/pinctrl-lpass-lpi.o \
             drivers/soundwire/qcom.o \

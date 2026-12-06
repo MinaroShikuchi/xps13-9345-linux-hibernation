@@ -124,11 +124,48 @@ diff -uNr a/arch/arm64/kernel/hibernate-asm.S b/arch/arm64/kernel/hibernate-asm.
  SYM_CODE_END(swsusp_arch_suspend_exit)
 diff -uNr a/drivers/i2c/busses/i2c-qcom-cci.c b/drivers/i2c/busses/i2c-qcom-cci.c
 --- a/drivers/i2c/busses/i2c-qcom-cci.c	2026-11-06 03:39:04.000000000 +0200
-+++ b/drivers/i2c/busses/i2c-qcom-cci.c	2026-12-05 16:42:31.950643936 +0200
-@@ -494,8 +494,27 @@
++++ b/drivers/i2c/busses/i2c-qcom-cci.c	2026-12-03 01:07:59.406379919 +0200
+@@ -167,12 +167,12 @@
+ 	}
+ 
+ 	if (unlikely(val & CCI_IRQ_STATUS_0_I2C_M0_Q0Q1_HALT_ACK)) {
+-		reset |= CCI_RESET_CMD_M0_MASK;
++		reset = CCI_RESET_CMD_M0_MASK;
+ 		ret = IRQ_HANDLED;
+ 	}
+ 
+ 	if (unlikely(val & CCI_IRQ_STATUS_0_I2C_M1_Q0Q1_HALT_ACK)) {
+-		reset |= CCI_RESET_CMD_M1_MASK;
++		reset = CCI_RESET_CMD_M1_MASK;
+ 		ret = IRQ_HANDLED;
+ 	}
+ 
+@@ -246,7 +246,7 @@
  	return 0;
  }
  
+-static void cci_init(struct cci *cci)
++static int cci_init(struct cci *cci)
+ {
+ 	u32 val = CCI_IRQ_MASK_0_I2C_M0_RD_DONE |
+ 			CCI_IRQ_MASK_0_I2C_M0_Q0_REPORT |
+@@ -287,6 +287,8 @@
+ 		val = hw->scl_stretch_en << 8 | hw->trdhld << 4 | hw->tsp;
+ 		writel(val, cci->base + CCI_I2C_Mm_MISC_CTL(i));
+ 	}
++
++	return 0;
+ }
+ 
+ static int cci_run_queue(struct cci *cci, u8 master, u8 queue)
+@@ -494,19 +496,34 @@
+ 	return 0;
+ }
+ 
+-static const struct dev_pm_ops qcom_cci_pm = {
+-	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
+-	SET_RUNTIME_PM_OPS(cci_suspend_runtime, cci_resume_runtime, NULL)
+-};
 +static int __maybe_unused cci_suspend(struct device *dev)
 +{
 +	if (!pm_runtime_suspended(dev))
@@ -136,9 +173,11 @@ diff -uNr a/drivers/i2c/busses/i2c-qcom-cci.c b/drivers/i2c/busses/i2c-qcom-cci.
 +
 +	return 0;
 +}
-+
+ 
+-static void cci_put_of_node(void *data)
 +static int __maybe_unused cci_resume(struct device *dev)
-+{
+ {
+-	of_node_put(data);
 +	if (pm_runtime_status_suspended(dev))
 +		return 0;
 +
@@ -146,145 +185,105 @@ diff -uNr a/drivers/i2c/busses/i2c-qcom-cci.c b/drivers/i2c/busses/i2c-qcom-cci.
 +	pm_request_autosuspend(dev);
 +
 +	return 0;
-+}
-+
- static const struct dev_pm_ops qcom_cci_pm = {
--	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
+ }
+ 
++static const struct dev_pm_ops qcom_cci_pm = {
 +	SET_SYSTEM_SLEEP_PM_OPS(cci_suspend, cci_resume)
- 	SET_RUNTIME_PM_OPS(cci_suspend_runtime, cci_resume_runtime, NULL)
- };
- 
-diff -uNr a/drivers/irqchip/irq-gic-v3.c b/drivers/irqchip/irq-gic-v3.c
---- a/drivers/irqchip/irq-gic-v3.c	2026-04-12 23:48:06.000000000 +0300
-+++ b/drivers/irqchip/irq-gic-v3.c	2026-12-01 23:03:50.766140935 +0200
-@@ -20,6 +20,7 @@
- #include <linux/percpu.h>
- #include <linux/refcount.h>
- #include <linux/slab.h>
-+#include <linux/syscore_ops.h>
- #include <linux/iopoll.h>
- 
- #include <linux/irqchip.h>
-@@ -1507,6 +1508,111 @@
- static inline void gic_cpu_pm_init(void) { }
- #endif /* CONFIG_CPU_PM */
- 
-+static struct {
-+	bool valid;
-+	u32 ctlr;
-+	u32 igroupr[32];
-+	u32 isenabler[32];
-+	u32 icfgr[64];
-+	u32 ipriorityr[256];
-+	u64 irouter[1020];
-+	u32 r_igroupr0;
-+	u32 r_isenabler0;
-+	u32 r_icfgr[2];
-+	u32 r_ipriorityr[8];
-+} gic_hib_save;
-+
-+static int gic_syscore_suspend(void *data)
-+{
-+	void __iomem *base = gic_data.dist_base;
-+	void __iomem *rbase = gic_data_rdist_sgi_base();
-+	unsigned int i;
-+
-+	if (!base || !rbase)
-+		return 0;
-+
-+	gic_hib_save.ctlr = readl_relaxed(base + GICD_CTLR);
-+	for (i = 32; i < GIC_LINE_NR; i += 32) {
-+		gic_hib_save.igroupr[i / 32] = readl_relaxed(base + GICD_IGROUPR + i / 8);
-+		gic_hib_save.isenabler[i / 32] = readl_relaxed(base + GICD_ISENABLER + i / 8);
-+	}
-+	for (i = 32; i < GIC_LINE_NR; i += 16)
-+		gic_hib_save.icfgr[i / 16] = readl_relaxed(base + GICD_ICFGR + i / 4);
-+	for (i = 32; i < GIC_LINE_NR; i += 4)
-+		gic_hib_save.ipriorityr[i / 4] = readl_relaxed(base + GICD_IPRIORITYR + i);
-+	for (i = 32; i < GIC_LINE_NR; i++)
-+		gic_hib_save.irouter[i] = readq_relaxed(base + GICD_IROUTER + i * 8);
-+
-+	gic_hib_save.r_igroupr0 = readl_relaxed(rbase + GICR_IGROUPR0);
-+	gic_hib_save.r_isenabler0 = readl_relaxed(rbase + GICR_ISENABLER0);
-+	gic_hib_save.r_icfgr[0] = readl_relaxed(rbase + GICR_ICFGR0);
-+	gic_hib_save.r_icfgr[1] = readl_relaxed(rbase + GICR_ICFGR0 + 4);
-+	for (i = 0; i < 8; i++)
-+		gic_hib_save.r_ipriorityr[i] = readl_relaxed(rbase + GICR_IPRIORITYR0 + i * 4);
-+
-+	gic_hib_save.valid = true;
-+	return 0;
-+}
-+
-+static void gic_syscore_resume(void *data)
-+{
-+	void __iomem *base = gic_data.dist_base;
-+	void __iomem *rbase = gic_data_rdist_sgi_base();
-+	unsigned int i;
-+
-+	if (!gic_hib_save.valid || !base || !rbase)
-+		return;
-+
-+	writel_relaxed(0, base + GICD_CTLR);
-+	gic_dist_wait_for_rwp();
-+
-+	for (i = 32; i < GIC_LINE_NR; i += 32) {
-+		writel_relaxed(~0U, base + GICD_ICENABLER + i / 8);
-+		writel_relaxed(gic_hib_save.igroupr[i / 32], base + GICD_IGROUPR + i / 8);
-+	}
-+	gic_dist_wait_for_rwp();
-+
-+	for (i = 32; i < GIC_LINE_NR; i += 16)
-+		writel_relaxed(gic_hib_save.icfgr[i / 16], base + GICD_ICFGR + i / 4);
-+	for (i = 32; i < GIC_LINE_NR; i += 4)
-+		writel_relaxed(gic_hib_save.ipriorityr[i / 4], base + GICD_IPRIORITYR + i);
-+
-+	/* Enable ARE + Group1 before programming GICD_IROUTER */
-+	writel_relaxed(gic_hib_save.ctlr, base + GICD_CTLR);
-+	gic_dist_wait_for_rwp();
-+
-+	for (i = 32; i < GIC_LINE_NR; i++)
-+		gic_write_irouter(gic_hib_save.irouter[i], base + GICD_IROUTER + i * 8);
-+
-+	for (i = 32; i < GIC_LINE_NR; i += 32)
-+		writel_relaxed(gic_hib_save.isenabler[i / 32], base + GICD_ISENABLER + i / 8);
-+	gic_dist_wait_for_rwp();
-+
-+	/* Restore boot CPU redistributor SGI/PPI state */
-+	gic_enable_redist(true);
-+	writel_relaxed(~0U, rbase + GICR_ICENABLER0);
-+	gic_redist_wait_for_rwp();
-+	writel_relaxed(gic_hib_save.r_igroupr0, rbase + GICR_IGROUPR0);
-+	writel_relaxed(gic_hib_save.r_icfgr[0], rbase + GICR_ICFGR0);
-+	writel_relaxed(gic_hib_save.r_icfgr[1], rbase + GICR_ICFGR0 + 4);
-+	for (i = 0; i < 8; i++)
-+		writel_relaxed(gic_hib_save.r_ipriorityr[i], rbase + GICR_IPRIORITYR0 + i * 4);
-+	writel_relaxed(gic_hib_save.r_isenabler0, rbase + GICR_ISENABLER0);
-+	gic_redist_wait_for_rwp();
-+
-+	gic_cpu_sys_reg_enable();
-+	gic_cpu_sys_reg_init();
-+}
-+
-+static const struct syscore_ops gic_syscore_ops = {
-+	.suspend = gic_syscore_suspend,
-+	.resume = gic_syscore_resume,
++	SET_RUNTIME_PM_OPS(cci_suspend_runtime, cci_resume_runtime, NULL)
 +};
 +
-+static struct syscore gic_syscore = {
-+	.ops = &gic_syscore_ops,
-+};
-+
- static struct irq_chip gic_chip = {
- 	.name			= "GICv3",
- 	.irq_mask		= gic_mask_irq,
-@@ -2045,6 +2151,7 @@
- 	gic_enable_nmi_support();
- 	gic_smp_init();
- 	gic_cpu_pm_init();
-+	register_syscore(&gic_syscore);
+ static int cci_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
++	struct device_node *child;
+ 	struct resource *r;
+ 	struct cci *cci;
+ 	int ret, i;
+@@ -522,7 +539,7 @@
+ 	if (!cci->data)
+ 		return -ENOENT;
  
- 	if (gic_dist_supports_lpis()) {
- 		its_init(handle, &gic_data.rdists, gic_data.domain, dist_prio_irq);
+-	for_each_available_child_of_node_scoped(dev->of_node, child) {
++	for_each_available_child_of_node(dev->of_node, child) {
+ 		struct cci_master *master;
+ 		u32 idx;
+ 
+@@ -543,9 +560,6 @@
+ 		master->adap.algo = &cci_algo;
+ 		master->adap.dev.parent = dev;
+ 		master->adap.dev.of_node = of_node_get(child);
+-		ret = devm_add_action_or_reset(dev, cci_put_of_node, child);
+-		if (ret)
+-			return ret;
+ 		master->master = idx;
+ 		master->cci = cci;
+ 
+@@ -601,34 +615,42 @@
+ 
+ 	ret = cci_reset(cci);
+ 	if (ret < 0)
+-		goto disable_clocks;
++		goto error;
+ 
+-	cci_init(cci);
++	ret = cci_init(cci);
++	if (ret < 0)
++		goto error;
+ 
+ 	pm_runtime_set_autosuspend_delay(dev, MSEC_PER_SEC);
+-	ret = devm_pm_runtime_set_active_enabled(dev);
+-	if (ret)
+-		goto disable_clocks;
+-
+ 	pm_runtime_use_autosuspend(dev);
++	pm_runtime_set_active(dev);
++	pm_runtime_enable(dev);
+ 
+ 	for (i = 0; i < cci->data->num_masters; i++) {
+ 		if (!cci->master[i].cci)
+ 			continue;
+ 
+ 		ret = i2c_add_adapter(&cci->master[i].adap);
+-		if (ret < 0)
++		if (ret < 0) {
++			of_node_put(cci->master[i].adap.dev.of_node);
+ 			goto error_i2c;
++		}
+ 	}
+ 
+ 	return 0;
+ 
+ error_i2c:
++	pm_runtime_disable(dev);
++	pm_runtime_dont_use_autosuspend(dev);
+ 
+ 	for (--i ; i >= 0; i--) {
+-		if (cci->master[i].cci)
++		if (cci->master[i].cci) {
+ 			i2c_del_adapter(&cci->master[i].adap);
++			of_node_put(cci->master[i].adap.dev.of_node);
++		}
+ 	}
++error:
++	disable_irq(cci->irq);
+ disable_clocks:
+ 	cci_disable_clocks(cci);
+ 
+@@ -643,9 +665,14 @@
+ 	for (i = 0; i < cci->data->num_masters; i++) {
+ 		if (cci->master[i].cci) {
+ 			i2c_del_adapter(&cci->master[i].adap);
++			of_node_put(cci->master[i].adap.dev.of_node);
+ 			cci_halt(cci, i);
+ 		}
+ 	}
++
++	disable_irq(cci->irq);
++	pm_runtime_disable(&pdev->dev);
++	pm_runtime_set_suspended(&pdev->dev);
+ }
+ 
+ static const struct cci_data cci_v1_data = {
 diff -uNr a/drivers/irqchip/irq-gic-v3-its.c b/drivers/irqchip/irq-gic-v3-its.c
 --- a/drivers/irqchip/irq-gic-v3-its.c	2026-11-06 03:39:04.000000000 +0200
 +++ b/drivers/irqchip/irq-gic-v3-its.c	2026-12-01 23:02:06.412914725 +0200
@@ -486,10 +485,198 @@ diff -uNr a/drivers/irqchip/irq-gic-v3-its.c b/drivers/irqchip/irq-gic-v3-its.c
  		pr_warn("ITS: No ITS available, not enabling LPIs\n");
  		return -ENXIO;
  	}
+diff -uNr a/drivers/irqchip/irq-gic-v3.c b/drivers/irqchip/irq-gic-v3.c
+--- a/drivers/irqchip/irq-gic-v3.c	2026-04-12 23:48:06.000000000 +0300
++++ b/drivers/irqchip/irq-gic-v3.c	2026-12-01 23:03:50.766140935 +0200
+@@ -20,6 +20,7 @@
+ #include <linux/percpu.h>
+ #include <linux/refcount.h>
+ #include <linux/slab.h>
++#include <linux/syscore_ops.h>
+ #include <linux/iopoll.h>
+ 
+ #include <linux/irqchip.h>
+@@ -1507,6 +1508,111 @@
+ static inline void gic_cpu_pm_init(void) { }
+ #endif /* CONFIG_CPU_PM */
+ 
++static struct {
++	bool valid;
++	u32 ctlr;
++	u32 igroupr[32];
++	u32 isenabler[32];
++	u32 icfgr[64];
++	u32 ipriorityr[256];
++	u64 irouter[1020];
++	u32 r_igroupr0;
++	u32 r_isenabler0;
++	u32 r_icfgr[2];
++	u32 r_ipriorityr[8];
++} gic_hib_save;
++
++static int gic_syscore_suspend(void *data)
++{
++	void __iomem *base = gic_data.dist_base;
++	void __iomem *rbase = gic_data_rdist_sgi_base();
++	unsigned int i;
++
++	if (!base || !rbase)
++		return 0;
++
++	gic_hib_save.ctlr = readl_relaxed(base + GICD_CTLR);
++	for (i = 32; i < GIC_LINE_NR; i += 32) {
++		gic_hib_save.igroupr[i / 32] = readl_relaxed(base + GICD_IGROUPR + i / 8);
++		gic_hib_save.isenabler[i / 32] = readl_relaxed(base + GICD_ISENABLER + i / 8);
++	}
++	for (i = 32; i < GIC_LINE_NR; i += 16)
++		gic_hib_save.icfgr[i / 16] = readl_relaxed(base + GICD_ICFGR + i / 4);
++	for (i = 32; i < GIC_LINE_NR; i += 4)
++		gic_hib_save.ipriorityr[i / 4] = readl_relaxed(base + GICD_IPRIORITYR + i);
++	for (i = 32; i < GIC_LINE_NR; i++)
++		gic_hib_save.irouter[i] = readq_relaxed(base + GICD_IROUTER + i * 8);
++
++	gic_hib_save.r_igroupr0 = readl_relaxed(rbase + GICR_IGROUPR0);
++	gic_hib_save.r_isenabler0 = readl_relaxed(rbase + GICR_ISENABLER0);
++	gic_hib_save.r_icfgr[0] = readl_relaxed(rbase + GICR_ICFGR0);
++	gic_hib_save.r_icfgr[1] = readl_relaxed(rbase + GICR_ICFGR0 + 4);
++	for (i = 0; i < 8; i++)
++		gic_hib_save.r_ipriorityr[i] = readl_relaxed(rbase + GICR_IPRIORITYR0 + i * 4);
++
++	gic_hib_save.valid = true;
++	return 0;
++}
++
++static void gic_syscore_resume(void *data)
++{
++	void __iomem *base = gic_data.dist_base;
++	void __iomem *rbase = gic_data_rdist_sgi_base();
++	unsigned int i;
++
++	if (!gic_hib_save.valid || !base || !rbase)
++		return;
++
++	writel_relaxed(0, base + GICD_CTLR);
++	gic_dist_wait_for_rwp();
++
++	for (i = 32; i < GIC_LINE_NR; i += 32) {
++		writel_relaxed(~0U, base + GICD_ICENABLER + i / 8);
++		writel_relaxed(gic_hib_save.igroupr[i / 32], base + GICD_IGROUPR + i / 8);
++	}
++	gic_dist_wait_for_rwp();
++
++	for (i = 32; i < GIC_LINE_NR; i += 16)
++		writel_relaxed(gic_hib_save.icfgr[i / 16], base + GICD_ICFGR + i / 4);
++	for (i = 32; i < GIC_LINE_NR; i += 4)
++		writel_relaxed(gic_hib_save.ipriorityr[i / 4], base + GICD_IPRIORITYR + i);
++
++	/* Enable ARE + Group1 before programming GICD_IROUTER */
++	writel_relaxed(gic_hib_save.ctlr, base + GICD_CTLR);
++	gic_dist_wait_for_rwp();
++
++	for (i = 32; i < GIC_LINE_NR; i++)
++		gic_write_irouter(gic_hib_save.irouter[i], base + GICD_IROUTER + i * 8);
++
++	for (i = 32; i < GIC_LINE_NR; i += 32)
++		writel_relaxed(gic_hib_save.isenabler[i / 32], base + GICD_ISENABLER + i / 8);
++	gic_dist_wait_for_rwp();
++
++	/* Restore boot CPU redistributor SGI/PPI state */
++	gic_enable_redist(true);
++	writel_relaxed(~0U, rbase + GICR_ICENABLER0);
++	gic_redist_wait_for_rwp();
++	writel_relaxed(gic_hib_save.r_igroupr0, rbase + GICR_IGROUPR0);
++	writel_relaxed(gic_hib_save.r_icfgr[0], rbase + GICR_ICFGR0);
++	writel_relaxed(gic_hib_save.r_icfgr[1], rbase + GICR_ICFGR0 + 4);
++	for (i = 0; i < 8; i++)
++		writel_relaxed(gic_hib_save.r_ipriorityr[i], rbase + GICR_IPRIORITYR0 + i * 4);
++	writel_relaxed(gic_hib_save.r_isenabler0, rbase + GICR_ISENABLER0);
++	gic_redist_wait_for_rwp();
++
++	gic_cpu_sys_reg_enable();
++	gic_cpu_sys_reg_init();
++}
++
++static const struct syscore_ops gic_syscore_ops = {
++	.suspend = gic_syscore_suspend,
++	.resume = gic_syscore_resume,
++};
++
++static struct syscore gic_syscore = {
++	.ops = &gic_syscore_ops,
++};
++
+ static struct irq_chip gic_chip = {
+ 	.name			= "GICv3",
+ 	.irq_mask		= gic_mask_irq,
+@@ -2045,6 +2151,7 @@
+ 	gic_enable_nmi_support();
+ 	gic_smp_init();
+ 	gic_cpu_pm_init();
++	register_syscore(&gic_syscore);
+ 
+ 	if (gic_dist_supports_lpis()) {
+ 		its_init(handle, &gic_data.rdists, gic_data.domain, dist_prio_irq);
 diff -uNr a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc/pcie-qcom.c
 --- a/drivers/pci/controller/dwc/pcie-qcom.c	2026-11-06 03:39:04.000000000 +0200
-+++ b/drivers/pci/controller/dwc/pcie-qcom.c	2026-12-05 16:42:31.950903520 +0200
-@@ -2156,7 +2156,13 @@
++++ b/drivers/pci/controller/dwc/pcie-qcom.c	2026-12-04 15:43:23.336741986 +0200
+@@ -1711,23 +1711,6 @@
+ 	}
+ };
+ 
+-/* Check if @node is a child of @dev in DT */
+-static bool qcom_pcie_is_child_node(struct device *dev,
+-				    struct device_node *node)
+-{
+-	struct device_node *parent;
+-
+-	for (parent = of_get_parent(node); parent;
+-	     parent = of_get_next_parent(parent)) {
+-		if (parent == dev->of_node) {
+-			of_node_put(parent);
+-			return true;
+-		}
+-	}
+-
+-	return false;
+-}
+-
+ /* Parse PERST# from all nodes in depth first manner starting from @np */
+ static int qcom_pcie_parse_perst(struct qcom_pcie *pcie,
+ 				 struct qcom_pcie_port *port,
+@@ -1735,32 +1718,12 @@
+ {
+ 	struct device *dev = pcie->pci->dev;
+ 	struct qcom_pcie_perst *perst;
+-	struct device_node *gpio_np;
+ 	struct gpio_desc *reset;
+ 	int ret;
+ 
+ 	if (!of_find_property(np, "reset-gpios", NULL))
+ 		goto parse_child_node;
+ 
+-	/*
+-	 * Skip GPIOs provided by a PCIe device which is a child of the Root
+-	 * Complex (e.g., a PCIe switch with GPIO controller capability). Such
+-	 * controllers won't be available at RC probe time and their PERST#
+-	 * should be controlled by the respective PCI client driver
+-	 * implementation.
+-	 */
+-	gpio_np = of_parse_phandle(np, "reset-gpios", 0);
+-	if (!gpio_np) {
+-		dev_err(dev, "Failed to parse GPIO provider\n");
+-		return -EINVAL;
+-	}
+-
+-	if (qcom_pcie_is_child_node(dev, gpio_np)) {
+-		of_node_put(gpio_np);
+-		goto parse_child_node;
+-	}
+-	of_node_put(gpio_np);
+-
+ 	reset = devm_fwnode_gpiod_get(dev, of_fwnode_handle(np), "reset",
+ 				      GPIOD_OUT_HIGH, "PERST#");
+ 	if (IS_ERR(reset)) {
+@@ -2156,7 +2119,13 @@
  		}
  	}
  
@@ -504,7 +691,7 @@ diff -uNr a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc/
  		ret = qcom_pcie_host_init(&pcie->pci->pp);
  		if (ret)
  			return ret;
-@@ -2212,8 +2218,73 @@
+@@ -2212,8 +2181,78 @@
  DECLARE_PCI_FIXUP_EARLY(PCI_VENDOR_ID_QCOM, 0x1000, qcom_fixup_class);
  DECLARE_PCI_FIXUP_EARLY(PCI_VENDOR_ID_QCOM, 0x1001, qcom_fixup_class);
  
@@ -517,6 +704,11 @@ diff -uNr a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc/
 +	if (ret || !pcie)
 +		return ret;
 +
++	/*
++	 * Non-boot PCIe controllers (e.g. Wi-Fi) lose all power, clocks, and
++	 * link state across hibernation power-off and cold boot, so deinit them
++	 * before the snapshot so restore_noirq re-initializes clocks/PHY/link.
++	 */
 +	if (strcmp(dev_name(dev), "1bf8000.pci") != 0) {
 +		if (!pcie->suspended)
 +			qcom_pcie_host_deinit(&pcie->pci->pp);
@@ -682,8 +874,16 @@ diff -uNr a/drivers/pinctrl/qcom/pinctrl-lpass-lpi.c b/drivers/pinctrl/qcom/pinc
  	mutex_destroy(&pctrl->lock);
  	clk_bulk_disable_unprepare(MAX_LPI_NUM_CLKS, pctrl->clks);
  
+diff -uNr a/drivers/platform/arm64/Makefile b/drivers/platform/arm64/Makefile
+--- a/drivers/platform/arm64/Makefile	2026-11-06 03:39:04.000000000 +0200
++++ b/drivers/platform/arm64/Makefile	2026-10-25 15:22:37.430362848 +0200
+@@ -10,3 +10,4 @@
+ obj-$(CONFIG_EC_LENOVO_YOGA_C630) += lenovo-yoga-c630.o
+ obj-$(CONFIG_EC_LENOVO_THINKPAD_T14S) += lenovo-thinkpad-t14s.o
+ obj-$(CONFIG_EC_LENOVO_YOGA_SLIM7X) += lenovo-yoga-slim7x.o
++obj-m += dell-xps-ec.o
 diff -uNr a/drivers/platform/arm64/dell-xps-ec.c b/drivers/platform/arm64/dell-xps-ec.c
---- a/drivers/platform/arm64/dell-xps-ec.c	1970-01-01 03:00:00.000000000 +0300
+--- /dev/null	2026-12-05 17:44:07.679633019 +0200
 +++ b/drivers/platform/arm64/dell-xps-ec.c	2026-10-26 17:53:33.172034002 +0200
 @@ -0,0 +1,438 @@
 +// SPDX-License-Identifier: GPL-2.0-only
@@ -1124,17 +1324,9 @@ diff -uNr a/drivers/platform/arm64/dell-xps-ec.c b/drivers/platform/arm64/dell-x
 +MODULE_AUTHOR("Aleksandrs Vinarskis <alex@vinarskis.com>");
 +MODULE_DESCRIPTION("Dell XPS 13 9345 Embedded Controller Driver");
 +MODULE_LICENSE("GPL");
-diff -uNr a/drivers/platform/arm64/Makefile b/drivers/platform/arm64/Makefile
---- a/drivers/platform/arm64/Makefile	2026-11-06 03:39:04.000000000 +0200
-+++ b/drivers/platform/arm64/Makefile	2026-10-25 15:22:37.430362848 +0200
-@@ -10,3 +10,4 @@
- obj-$(CONFIG_EC_LENOVO_YOGA_C630) += lenovo-yoga-c630.o
- obj-$(CONFIG_EC_LENOVO_THINKPAD_T14S) += lenovo-thinkpad-t14s.o
- obj-$(CONFIG_EC_LENOVO_YOGA_SLIM7X) += lenovo-yoga-slim7x.o
-+obj-m += dell-xps-ec.o
 diff -uNr a/drivers/power/sequencing/pwrseq-qcom-wcn.c b/drivers/power/sequencing/pwrseq-qcom-wcn.c
 --- a/drivers/power/sequencing/pwrseq-qcom-wcn.c	2026-11-06 03:39:04.000000000 +0200
-+++ b/drivers/power/sequencing/pwrseq-qcom-wcn.c	2026-12-05 16:42:31.951017895 +0200
++++ b/drivers/power/sequencing/pwrseq-qcom-wcn.c	2026-12-04 14:58:00.533288964 +0200
 @@ -169,7 +169,7 @@
  	struct pwrseq_qcom_wcn_ctx *ctx = pwrseq_device_get_drvdata(pwrseq);
  
@@ -1153,9 +1345,40 @@ diff -uNr a/drivers/power/sequencing/pwrseq-qcom-wcn.c b/drivers/power/sequencin
  	ctx->last_gpio_enable_jf = jiffies;
  
  	return 0;
+@@ -497,8 +497,15 @@
+ 		return dev_err_probe(dev, PTR_ERR(ctx->bt_gpio),
+ 				     "Failed to get the Bluetooth enable GPIO\n");
+ 
++	/*
++	 * FIXME: This should actually be GPIOD_OUT_LOW, but doing so would
++	 * cause the WLAN power to be toggled, resulting in PCIe link down.
++	 * Since the PCIe controller driver is not handling link down currently,
++	 * the device becomes unusable. So we need to keep this workaround until
++	 * the link down handling is implemented in the controller driver.
++	 */
+ 	ctx->wlan_gpio = devm_gpiod_get_optional(dev, "wlan-enable",
+-						 GPIOD_OUT_LOW);
++						 GPIOD_ASIS);
+ 	if (IS_ERR(ctx->wlan_gpio))
+ 		return dev_err_probe(dev, PTR_ERR(ctx->wlan_gpio),
+ 				     "Failed to get the WLAN enable GPIO\n");
+@@ -509,6 +516,13 @@
+ 		return dev_err_probe(dev, PTR_ERR(ctx->xo_clk_gpio),
+ 				     "Failed to get the XO_CLK GPIO\n");
+ 
++	/*
++	 * Set direction to output but keep the current value in order to not
++	 * disable the WLAN module accidentally if it's already powered on.
++	 */
++	gpiod_direction_output(ctx->wlan_gpio,
++			       gpiod_get_value_cansleep(ctx->wlan_gpio));
++
+ 	ctx->clk = devm_clk_get_optional(dev, NULL);
+ 	if (IS_ERR(ctx->clk))
+ 		return dev_err_probe(dev, PTR_ERR(ctx->clk),
 diff -uNr a/drivers/regulator/qcom-rpmh-regulator.c b/drivers/regulator/qcom-rpmh-regulator.c
 --- a/drivers/regulator/qcom-rpmh-regulator.c	2026-11-06 03:39:04.000000000 +0200
-+++ b/drivers/regulator/qcom-rpmh-regulator.c	2026-12-05 16:42:31.951401646 +0200
++++ b/drivers/regulator/qcom-rpmh-regulator.c	2026-12-04 14:57:59.699288777 +0200
 @@ -14,6 +14,9 @@
  #include <linux/regulator/driver.h>
  #include <linux/regulator/machine.h>
@@ -1166,7 +1389,23 @@ diff -uNr a/drivers/regulator/qcom-rpmh-regulator.c b/drivers/regulator/qcom-rpm
  
  #include <soc/qcom/cmd-db.h>
  #include <soc/qcom/rpmh.h>
-@@ -166,8 +169,13 @@
+@@ -111,7 +114,6 @@
+  * @hpm_min_load_uA:		Minimum load current in microamps that requires
+  *				high power mode (HPM) operation.  This is used
+  *				for LDO hardware type regulators only.
+- * @pmic_bypass_mode:		The PMIC bypass mode value.
+  * @pmic_mode_map:		Array indexed by regulator framework mode
+  *				containing PMIC hardware modes.  Must be large
+  *				enough to index all framework modes supported
+@@ -126,7 +128,6 @@
+ 	int					n_linear_ranges;
+ 	int					n_voltages;
+ 	int					hpm_min_load_uA;
+-	int					pmic_bypass_mode;
+ 	const int				*pmic_mode_map;
+ 	unsigned int			      (*of_map_mode)(unsigned int mode);
+ };
+@@ -166,8 +167,13 @@
  	bool				bypassed;
  	int				voltage_selector;
  	unsigned int			mode;
@@ -1180,7 +1419,16 @@ diff -uNr a/drivers/regulator/qcom-rpmh-regulator.c b/drivers/regulator/qcom-rpm
  /**
   * struct rpmh_vreg_init_data - initialization data for an RPMh regulator
   * @name:			Name for the regulator which also corresponds
-@@ -534,6 +542,11 @@
+@@ -313,7 +319,7 @@
+ 		return pmic_mode;
+ 
+ 	if (bypassed)
+-		cmd.data = vreg->hw_data->pmic_bypass_mode;
++		cmd.data = PMIC4_BOB_MODE_PASS;
+ 	else
+ 		cmd.data = pmic_mode;
+ 
+@@ -534,6 +540,11 @@
  		return ret;
  	}
  
@@ -1192,7 +1440,23 @@ diff -uNr a/drivers/regulator/qcom-rpmh-regulator.c b/drivers/regulator/qcom-rpm
  	dev_dbg(dev, "%pOFn regulator registered for RPMh resource %s @ 0x%05X\n",
  		node, rpmh_resource_name, vreg->addr);
  
-@@ -1981,6 +1994,57 @@
+@@ -769,7 +780,6 @@
+ 	},
+ 	.n_linear_ranges = 1,
+ 	.n_voltages = 84,
+-	.pmic_bypass_mode = PMIC4_BOB_MODE_PASS,
+ 	.pmic_mode_map = pmic_mode_map_pmic4_bob,
+ 	.of_map_mode = rpmh_regulator_pmic4_bob_of_map_mode,
+ };
+@@ -978,7 +988,6 @@
+ 	},
+ 	.n_linear_ranges = 1,
+ 	.n_voltages = 32,
+-	.pmic_bypass_mode = PMIC5_BOB_MODE_PASS,
+ 	.pmic_mode_map = pmic_mode_map_pmic5_bob,
+ 	.of_map_mode = rpmh_regulator_pmic4_bob_of_map_mode,
+ };
+@@ -1981,6 +1990,57 @@
  };
  MODULE_DEVICE_TABLE(of, rpmh_regulator_match_table);
  
@@ -1250,7 +1514,7 @@ diff -uNr a/drivers/regulator/qcom-rpmh-regulator.c b/drivers/regulator/qcom-rpm
  static struct platform_driver rpmh_regulator_driver = {
  	.driver = {
  		.name = "qcom-rpmh-regulator",
-@@ -1989,7 +2053,26 @@
+@@ -1989,7 +2049,26 @@
  	},
  	.probe = rpmh_regulator_probe,
  };
@@ -1280,7 +1544,7 @@ diff -uNr a/drivers/regulator/qcom-rpmh-regulator.c b/drivers/regulator/qcom-rpm
  MODULE_LICENSE("GPL v2");
 diff -uNr a/drivers/remoteproc/qcom_q6v5_pas.c b/drivers/remoteproc/qcom_q6v5_pas.c
 --- a/drivers/remoteproc/qcom_q6v5_pas.c	2026-11-06 03:39:04.000000000 +0200
-+++ b/drivers/remoteproc/qcom_q6v5_pas.c	2026-12-05 16:42:31.951895241 +0200
++++ b/drivers/remoteproc/qcom_q6v5_pas.c	2026-12-04 14:58:02.477289399 +0200
 @@ -26,6 +26,7 @@
  #include <linux/soc/qcom/mdt_loader.h>
  #include <linux/soc/qcom/smem.h>
@@ -1289,7 +1553,15 @@ diff -uNr a/drivers/remoteproc/qcom_q6v5_pas.c b/drivers/remoteproc/qcom_q6v5_pa
  
  #include "qcom_common.h"
  #include "qcom_pil_info.h"
-@@ -121,6 +122,9 @@
+@@ -60,7 +61,6 @@
+ 	int region_assign_count;
+ 	bool region_assign_shared;
+ 	int region_assign_vmid;
+-	bool early_boot;
+ };
+ 
+ struct qcom_pas {
+@@ -121,6 +121,9 @@
  
  	struct qcom_scm_pas_context *pas_ctx;
  	struct qcom_scm_pas_context *dtb_pas_ctx;
@@ -1299,7 +1571,30 @@ diff -uNr a/drivers/remoteproc/qcom_q6v5_pas.c b/drivers/remoteproc/qcom_q6v5_pa
  };
  
  static void qcom_pas_segment_dump(struct rproc *rproc,
-@@ -400,6 +404,19 @@
+@@ -244,14 +247,17 @@
+ 		ret = qcom_mdt_pas_load(pas->dtb_pas_ctx, pas->dtb_firmware,
+ 					pas->dtb_firmware_name, pas->dtb_mem_region,
+ 					&pas->dtb_mem_reloc);
+-		if (ret) {
+-			qcom_scm_pas_metadata_release(pas->dtb_pas_ctx);
+-			release_firmware(pas->dtb_firmware);
+-			return ret;
+-		}
++		if (ret)
++			goto release_dtb_metadata;
+ 	}
+ 
+ 	return 0;
++
++release_dtb_metadata:
++	qcom_scm_pas_metadata_release(pas->dtb_pas_ctx);
++	release_firmware(pas->dtb_firmware);
++
++	return ret;
+ }
+ 
+ static void qcom_pas_unmap_carveout(struct rproc *rproc, phys_addr_t mem_phys, size_t size)
+@@ -400,6 +406,19 @@
  	int handover;
  	int ret;
  
@@ -1319,7 +1614,91 @@ diff -uNr a/drivers/remoteproc/qcom_q6v5_pas.c b/drivers/remoteproc/qcom_q6v5_pa
  	ret = qcom_q6v5_request_stop(&pas->q6v5, pas->sysmon);
  	if (ret == -ETIMEDOUT)
  		dev_err(pas->dev, "timed out on wait\n");
-@@ -794,6 +811,33 @@
+@@ -508,67 +527,6 @@
+ 	return qcom_q6v5_panic(&pas->q6v5);
+ }
+ 
+-static int qcom_pas_attach(struct rproc *rproc)
+-{
+-	struct qcom_pas *pas = rproc->priv;
+-	bool ready_state;
+-	bool crash_state;
+-	bool stop_state;
+-	int ret;
+-
+-	pas->q6v5.handover_issued = true;
+-	enable_irq(pas->q6v5.handover_irq);
+-
+-	pas->q6v5.running = true;
+-	ret = irq_get_irqchip_state(pas->q6v5.fatal_irq,
+-				    IRQCHIP_STATE_LINE_LEVEL, &crash_state);
+-	if (ret)
+-		goto disable_running;
+-
+-	if (crash_state) {
+-		dev_err(pas->dev, "Subsystem has crashed before driver probe\n");
+-		rproc_report_crash(rproc, RPROC_FATAL_ERROR);
+-		ret = -EINVAL;
+-		goto disable_running;
+-	}
+-
+-	ret = irq_get_irqchip_state(pas->q6v5.stop_irq,
+-				    IRQCHIP_STATE_LINE_LEVEL, &stop_state);
+-	if (ret)
+-		goto disable_running;
+-
+-	if (stop_state || qcom_sysmon_shutdown_irq_state(pas->sysmon)) {
+-		dev_info(pas->dev, "Subsystem found stop state set. Falling back to start.\n");
+-		goto unroll_attach;
+-	}
+-
+-	ret = irq_get_irqchip_state(pas->q6v5.ready_irq,
+-				    IRQCHIP_STATE_LINE_LEVEL, &ready_state);
+-	if (ret)
+-		goto disable_running;
+-
+-	if (unlikely(!ready_state)) {
+-		/*
+-		 * The bootloader may not support early boot, mark the state as
+-		 * RPROC_OFFLINE so that the PAS driver can load the firmware and
+-		 * start the remoteproc.
+-		 */
+-		dev_err(pas->dev, "Failed to get subsystem ready interrupt\n");
+-		goto unroll_attach;
+-	}
+-
+-	return 0;
+-
+-unroll_attach:
+-	pas->rproc->state = RPROC_OFFLINE;
+-	ret = -EINVAL;
+-disable_running:
+-	disable_irq(pas->q6v5.handover_irq);
+-	pas->q6v5.running = false;
+-
+-	return ret;
+-}
+-
+ static const struct rproc_ops qcom_pas_ops = {
+ 	.unprepare = qcom_pas_unprepare,
+ 	.start = qcom_pas_start,
+@@ -577,7 +535,6 @@
+ 	.parse_fw = qcom_pas_parse_firmware,
+ 	.load = qcom_pas_load,
+ 	.panic = qcom_pas_panic,
+-	.attach = qcom_pas_attach,
+ };
+ 
+ static const struct rproc_ops qcom_pas_minidump_ops = {
+@@ -589,7 +546,6 @@
+ 	.load = qcom_pas_load,
+ 	.panic = qcom_pas_panic,
+ 	.coredump = qcom_pas_minidump,
+-	.attach = qcom_pas_attach,
+ };
+ 
+ static int qcom_pas_init_clock(struct qcom_pas *pas)
+@@ -794,6 +750,33 @@
  	}
  }
  
@@ -1353,7 +1732,15 @@ diff -uNr a/drivers/remoteproc/qcom_q6v5_pas.c b/drivers/remoteproc/qcom_q6v5_pa
  static int qcom_pas_probe(struct platform_device *pdev)
  {
  	const struct qcom_pas_data *desc;
-@@ -924,6 +968,10 @@
+@@ -916,14 +899,14 @@
+ 
+ 	pas->pas_ctx->use_tzmem = rproc->has_iommu;
+ 	pas->dtb_pas_ctx->use_tzmem = rproc->has_iommu;
+-
+-	if (desc->early_boot)
+-		pas->rproc->state = RPROC_DETACHED;
+-
+ 	ret = rproc_add(rproc);
  	if (ret)
  		goto remove_ssr_sysmon;
  
@@ -1364,7 +1751,7 @@ diff -uNr a/drivers/remoteproc/qcom_q6v5_pas.c b/drivers/remoteproc/qcom_q6v5_pa
  	return 0;
  
  remove_ssr_sysmon:
-@@ -948,6 +996,7 @@
+@@ -948,6 +931,7 @@
  {
  	struct qcom_pas *pas = platform_get_drvdata(pdev);
  
@@ -1372,7 +1759,7 @@ diff -uNr a/drivers/remoteproc/qcom_q6v5_pas.c b/drivers/remoteproc/qcom_q6v5_pa
  	rproc_del(pas->rproc);
  
  	qcom_q6v5_deinit(&pas->q6v5);
-@@ -1678,6 +1727,7 @@
+@@ -1678,6 +1662,7 @@
  	.driver = {
  		.name = "qcom_q6v5_pas",
  		.of_match_table = qcom_pas_of_match,
@@ -1470,7 +1857,7 @@ diff -uNr a/drivers/soc/qcom/smp2p.c b/drivers/soc/qcom/smp2p.c
  module_platform_driver(qcom_smp2p_driver);
 diff -uNr a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
 --- a/drivers/soundwire/qcom.c	2026-11-06 03:39:04.000000000 +0200
-+++ b/drivers/soundwire/qcom.c	2026-12-05 16:42:31.952592691 +0200
++++ b/drivers/soundwire/qcom.c	2026-12-05 15:07:43.886822008 +0200
 @@ -7,6 +7,9 @@
  #include <linux/io.h>
  #include <linux/kernel.h>
@@ -1505,6 +1892,15 @@ diff -uNr a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  				}
  				break;
  			case SWRM_INTERRUPT_STATUS_MASTER_CLASH_DET:
+@@ -1271,7 +1282,7 @@
+ 				else
+ 					pn = find_first_zero_bit(port_mask, maxport);
+ 
+-				if (pn >= maxport) {
++				if (pn > maxport) {
+ 					dev_err(ctrl->dev, "All ports busy\n");
+ 					return -EBUSY;
+ 				}
 @@ -1530,6 +1541,60 @@
  DEFINE_SHOW_ATTRIBUTE(swrm_reg);
  #endif
@@ -1641,10 +2037,308 @@ diff -uNr a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  };
  
  static const struct of_device_id qcom_swrm_of_match[] = {
+diff -uNr a/drivers/spmi/spmi-pmic-arb.c b/drivers/spmi/spmi-pmic-arb.c
+--- a/drivers/spmi/spmi-pmic-arb.c	2026-04-12 23:48:06.000000000 +0300
++++ b/drivers/spmi/spmi-pmic-arb.c	2026-12-07 00:01:46.661914384 +0200
+@@ -815,13 +815,13 @@
+ 	}
+ }
+ 
+-static int qpnpint_irq_set_type(struct irq_data *d, unsigned int flow_type)
++static int qpnpint_write_type(struct irq_data *d, unsigned int flow_type,
++			      irq_flow_handler_t *flow_handler_out)
+ {
+ 	struct spmi_pmic_arb_qpnpint_type type = {0};
+ 	struct spmi_pmic_arb_qpnpint_type mask;
+ 	irq_flow_handler_t flow_handler;
+ 	u8 irq_bit = BIT(hwirq_to_irq(d->hwirq));
+-	int rc;
+ 
+ 	if (flow_type & (IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING)) {
+ 		type.type = irq_bit;
+@@ -848,9 +848,21 @@
+ 	mask.polarity_high = irq_bit;
+ 	mask.polarity_low = irq_bit;
+ 
+-	rc = qpnpint_spmi_masked_write(d, QPNPINT_REG_SET_TYPE, &type, &mask,
+-				       sizeof(type));
+-	irq_set_handler_locked(d, flow_handler);
++	if (flow_handler_out)
++		*flow_handler_out = flow_handler;
++
++	return qpnpint_spmi_masked_write(d, QPNPINT_REG_SET_TYPE, &type, &mask,
++					 sizeof(type));
++}
++
++static int qpnpint_irq_set_type(struct irq_data *d, unsigned int flow_type)
++{
++	irq_flow_handler_t flow_handler = NULL;
++	int rc;
++
++	rc = qpnpint_write_type(d, flow_type, &flow_handler);
++	if (flow_handler)
++		irq_set_handler_locked(d, flow_handler);
+ 
+ 	return rc;
+ }
+@@ -2085,12 +2097,67 @@
+ };
+ MODULE_DEVICE_TABLE(of, spmi_pmic_arb_match_table);
+ 
++static int spmi_pmic_arb_restore_noirq(struct device *dev)
++{
++	struct spmi_pmic_arb *pmic_arb = dev_get_drvdata(dev);
++	int b;
++
++	for (b = 0; b < pmic_arb->buses_available; b++) {
++		struct spmi_pmic_arb_bus *bus = pmic_arb->buses[b];
++		u16 apid;
++
++		if (!bus || !bus->domain || bus->min_apid > bus->max_apid)
++			continue;
++
++		for (apid = bus->min_apid; apid <= bus->max_apid; apid++) {
++			u16 ppid = bus->apid_data[apid].ppid;
++			u8 sid = (ppid >> 8) & 0x1F;
++			u8 per = ppid & 0xFF;
++			u8 id;
++
++			if (bus->apid_data[apid].irq_ee != pmic_arb->ee)
++				continue;
++
++			for (id = 0; id < 8; id++) {
++				unsigned int virq;
++				struct irq_data *d;
++				unsigned int type;
++				u8 buf;
++
++				virq = irq_find_mapping(bus->domain,
++							spec_to_hwirq(sid, per, id, apid));
++				if (!virq)
++					continue;
++
++				d = irq_get_irq_data(virq);
++				if (!d)
++					continue;
++
++				type = irqd_get_trigger_type(d);
++				if (type)
++					qpnpint_write_type(d, type, NULL);
++
++				buf = BIT(id);
++				writel_relaxed(buf, pmic_arb->ver_ops->irq_clear(bus, apid));
++				qpnpint_spmi_write(d, QPNPINT_REG_LATCHED_CLR, &buf, 1);
++			}
++		}
++	}
++
++	return 0;
++}
++
++static const struct dev_pm_ops spmi_pmic_arb_pm_ops = {
++	.restore_noirq = spmi_pmic_arb_restore_noirq,
++};
++
+ static struct platform_driver spmi_pmic_arb_driver = {
+ 	.probe		= spmi_pmic_arb_probe,
+ 	.remove		= spmi_pmic_arb_remove,
+ 	.driver		= {
+ 		.name	= "spmi_pmic_arb",
+ 		.of_match_table = spmi_pmic_arb_match_table,
++		.pm	= pm_sleep_ptr(&spmi_pmic_arb_pm_ops),
+ 	},
+ };
+ module_platform_driver(spmi_pmic_arb_driver);
+diff -uNr a/drivers/thermal/qcom/qcom-spmi-temp-alarm.c b/drivers/thermal/qcom/qcom-spmi-temp-alarm.c
+--- a/drivers/thermal/qcom/qcom-spmi-temp-alarm.c	2026-04-12 23:48:06.000000000 +0300
++++ b/drivers/thermal/qcom/qcom-spmi-temp-alarm.c	2026-12-07 00:01:47.360916937 +0200
+@@ -874,6 +874,8 @@
+ 	if (ret < 0)
+ 		return dev_err_probe(&pdev->dev, ret, "init failed\n");
+ 
++	platform_set_drvdata(pdev, chip);
++
+ 	devm_thermal_add_hwmon_sysfs(&pdev->dev, chip->tz_dev);
+ 
+ 	ret = devm_request_threaded_irq(&pdev->dev, irq, NULL, qpnp_tm_isr,
+@@ -892,10 +894,29 @@
+ };
+ MODULE_DEVICE_TABLE(of, qpnp_tm_match_table);
+ 
++static int qpnp_tm_restore(struct device *dev)
++{
++	struct qpnp_tm_chip *chip = dev_get_drvdata(dev);
++	int ret;
++
++	ret = qpnp_tm_init(chip);
++	if (ret < 0)
++		return ret;
++
++	thermal_zone_device_update(chip->tz_dev, THERMAL_EVENT_UNSPECIFIED);
++
++	return 0;
++}
++
++static const struct dev_pm_ops qpnp_tm_pm_ops = {
++	.restore = qpnp_tm_restore,
++};
++
+ static struct platform_driver qpnp_tm_driver = {
+ 	.driver = {
+ 		.name = "spmi-temp-alarm",
+ 		.of_match_table = qpnp_tm_match_table,
++		.pm = pm_sleep_ptr(&qpnp_tm_pm_ops),
+ 	},
+ 	.probe  = qpnp_tm_probe,
+ };
 diff -uNr a/drivers/tty/serial/qcom_geni_serial.c b/drivers/tty/serial/qcom_geni_serial.c
 --- a/drivers/tty/serial/qcom_geni_serial.c	2026-11-06 03:39:04.000000000 +0200
-+++ b/drivers/tty/serial/qcom_geni_serial.c	2026-12-05 16:44:39.148056800 +0200
-@@ -2038,10 +2038,37 @@
++++ b/drivers/tty/serial/qcom_geni_serial.c	2026-12-04 15:43:23.929469177 +0200
+@@ -143,7 +143,6 @@
+ 
+ 	unsigned int tx_remaining;
+ 	unsigned int tx_queued;
+-	bool tx_dma_stale;
+ 	int wakeup_irq;
+ 	bool rx_tx_swap;
+ 	bool cts_rts_swap;
+@@ -158,7 +157,6 @@
+ static struct uart_driver qcom_geni_console_driver;
+ static struct uart_driver qcom_geni_uart_driver;
+ 
+-static void qcom_geni_serial_stop_tx_dma(struct uart_port *uport);
+ static void __qcom_geni_serial_cancel_tx_cmd(struct uart_port *uport);
+ static void qcom_geni_serial_cancel_tx_cmd(struct uart_port *uport);
+ static int qcom_geni_serial_port_setup(struct uart_port *uport);
+@@ -637,34 +635,35 @@
+ 	return !readl(uport->membase + SE_GENI_TX_FIFO_STATUS);
+ }
+ 
+-static void qcom_geni_serial_flush_buffer_dma(struct uart_port *uport)
+-{
+-	struct qcom_geni_serial_port *port = to_dev_port(uport);
+-
+-	qcom_geni_serial_stop_tx_dma(uport);
+-	port->tx_remaining = 0;
+-	port->tx_queued = 0;
+-}
+-
+ static void qcom_geni_serial_stop_tx_dma(struct uart_port *uport)
+ {
+ 	struct qcom_geni_serial_port *port = to_dev_port(uport);
++	bool done;
+ 
+-	if (qcom_geni_serial_main_active(uport))
+-		__qcom_geni_serial_cancel_tx_cmd(uport);
++	if (!qcom_geni_serial_main_active(uport))
++		return;
+ 
+ 	if (port->tx_dma_addr) {
+-		writel(1, uport->membase + SE_DMA_TX_FSM_RST);
+-		if (!qcom_geni_serial_poll_bit(uport, SE_DMA_TX_IRQ_STAT,
+-					       TX_RESET_DONE, true))
+-			dev_err_ratelimited(uport->dev, "TX DMA reset failed");
+-		writel(TX_RESET_DONE | TX_DMA_DONE,
+-		       uport->membase + SE_DMA_TX_IRQ_CLR);
+-
+ 		geni_se_tx_dma_unprep(&port->se, port->tx_dma_addr,
+ 				      port->tx_remaining);
+ 		port->tx_dma_addr = 0;
++		port->tx_remaining = 0;
++	}
++
++	geni_se_cancel_m_cmd(&port->se);
++
++	done = qcom_geni_serial_poll_bit(uport, SE_GENI_M_IRQ_STATUS,
++					 M_CMD_CANCEL_EN, true);
++	if (!done) {
++		geni_se_abort_m_cmd(&port->se);
++		done = qcom_geni_serial_poll_bit(uport, SE_GENI_M_IRQ_STATUS,
++						 M_CMD_ABORT_EN, true);
++		if (!done)
++			dev_err_ratelimited(uport->dev, "M_CMD_ABORT_EN not set");
++		writel(M_CMD_ABORT_EN, uport->membase + SE_GENI_M_IRQ_CLEAR);
+ 	}
++
++	writel(M_CMD_CANCEL_EN, uport->membase + SE_GENI_M_IRQ_CLEAR);
+ }
+ 
+ static void qcom_geni_serial_start_tx_dma(struct uart_port *uport)
+@@ -697,7 +696,6 @@
+ 	}
+ 
+ 	port->tx_remaining = xmit_size;
+-	port->tx_dma_stale = false;
+ }
+ 
+ static void qcom_geni_serial_start_tx_fifo(struct uart_port *uport)
+@@ -1030,7 +1028,6 @@
+ 	struct qcom_geni_serial_port *port = to_dev_port(uport);
+ 	struct tty_port *tport = &uport->state->port;
+ 	unsigned int fifo_len = kfifo_len(&tport->xmit_fifo);
+-	bool tx_dma_stale = port->tx_dma_stale;
+ 
+ 	/*
+ 	 * Only advance the kfifo if it still contains the bytes that were
+@@ -1041,13 +1038,12 @@
+ 	 * kfifo->in, making kfifo_len() wrap to UART_XMIT_SIZE - tx_remaining
+ 	 * and triggering a spurious large DMA transfer of stale data.
+ 	 */
+-	if (!tx_dma_stale && fifo_len >= port->tx_remaining)
++	if (fifo_len >= port->tx_remaining)
+ 		uart_xmit_advance(uport, port->tx_remaining);
+ 
+ 	geni_se_tx_dma_unprep(&port->se, port->tx_dma_addr, port->tx_remaining);
+ 	port->tx_dma_addr = 0;
+ 	port->tx_remaining = 0;
+-	port->tx_dma_stale = false;
+ 
+ 	if (!kfifo_is_empty(&tport->xmit_fifo))
+ 		qcom_geni_serial_start_tx_dma(uport);
+@@ -1183,12 +1179,8 @@
+ 	uart_port_unlock_irq(uport);
+ }
+ 
+-static void qcom_geni_serial_flush_buffer_fifo(struct uart_port *uport)
++static void qcom_geni_serial_flush_buffer(struct uart_port *uport)
+ {
+-	struct qcom_geni_serial_port *port = to_dev_port(uport);
+-
+-	if (port->tx_dma_addr)
+-		port->tx_dma_stale = true;
+ 	qcom_geni_serial_cancel_tx_cmd(uport);
+ }
+ 
+@@ -1311,8 +1303,9 @@
+ 	 * Bump up BW vote on CPU and CORE path as driver supports FIFO mode
+ 	 * only.
+ 	 */
+-	avg_bw_core = baud > 115200 ? CORE_2X_50_MHZ : CORE_2X_19_2_MHZ;
+-	port->se.icc_paths[GENI_TO_CORE].avg_bw = Bps_to_icc(avg_bw_core);
++	avg_bw_core = (baud > 115200) ? Bps_to_icc(CORE_2X_50_MHZ)
++						: GENI_DEFAULT_BW;
++	port->se.icc_paths[GENI_TO_CORE].avg_bw = avg_bw_core;
+ 	port->se.icc_paths[CPU_TO_GENI].avg_bw = Bps_to_icc(baud);
+ 	geni_icc_set_bw(&port->se);
+ 
+@@ -1765,7 +1758,7 @@
+ 	.request_port = qcom_geni_serial_request_port,
+ 	.config_port = qcom_geni_serial_config_port,
+ 	.shutdown = qcom_geni_serial_shutdown,
+-	.flush_buffer = qcom_geni_serial_flush_buffer_fifo,
++	.flush_buffer = qcom_geni_serial_flush_buffer,
+ 	.type = qcom_geni_serial_get_type,
+ 	.set_mctrl = qcom_geni_serial_set_mctrl,
+ 	.get_mctrl = qcom_geni_serial_get_mctrl,
+@@ -1788,7 +1781,6 @@
+ 	.request_port = qcom_geni_serial_request_port,
+ 	.config_port = qcom_geni_serial_config_port,
+ 	.shutdown = qcom_geni_serial_shutdown,
+-	.flush_buffer = qcom_geni_serial_flush_buffer_dma,
+ 	.type = qcom_geni_serial_get_type,
+ 	.set_mctrl = qcom_geni_serial_set_mctrl,
+ 	.get_mctrl = qcom_geni_serial_get_mctrl,
+@@ -2038,10 +2030,37 @@
  	.set_rate = geni_serial_set_level,
  };
  
@@ -1684,7 +2378,7 @@ diff -uNr a/drivers/tty/serial/qcom_geni_serial.c b/drivers/tty/serial/qcom_geni
  
  static const struct of_device_id qcom_geni_serial_match_table[] = {
 diff -uNr a/include/linux/hib_restore_notify.h b/include/linux/hib_restore_notify.h
---- a/include/linux/hib_restore_notify.h	1970-01-01 03:00:00.000000000 +0300
+--- /dev/null	2026-12-05 17:44:07.679633019 +0200
 +++ b/include/linux/hib_restore_notify.h	2026-12-04 14:57:47.278285994 +0200
 @@ -0,0 +1,10 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
@@ -1699,13 +2393,14 @@ diff -uNr a/include/linux/hib_restore_notify.h b/include/linux/hib_restore_notif
 +#endif
 diff -uNr a/kernel/power/hibernate.c b/kernel/power/hibernate.c
 --- a/kernel/power/hibernate.c	2026-04-12 23:48:06.000000000 +0300
-+++ b/kernel/power/hibernate.c	2026-12-05 16:46:53.176010018 +0200
-@@ -35,8 +35,23 @@
++++ b/kernel/power/hibernate.c	2026-12-04 14:57:52.042287061 +0200
+@@ -33,10 +33,25 @@
+ #include <linux/ktime.h>
+ #include <linux/security.h>
  #include <linux/secretmem.h>
++#include <linux/hib_restore_notify.h>
  #include <trace/events/power.h>
  
-+#include <linux/hib_restore_notify.h>
-+#include <linux/notifier.h>
  #include "power.h"
  
 +static BLOCKING_NOTIFIER_HEAD(hib_pre_dpm_restore_chain);
@@ -1721,10 +2416,63 @@ diff -uNr a/kernel/power/hibernate.c b/kernel/power/hibernate.c
 +	return blocking_notifier_chain_unregister(&hib_pre_dpm_restore_chain, nb);
 +}
 +EXPORT_SYMBOL_GPL(unregister_hib_pre_dpm_restore_notifier);
++
  
  static int nocompress;
  static int noresume;
-@@ -386,6 +401,9 @@
+@@ -48,6 +63,22 @@
+ sector_t swsusp_resume_block;
+ __visible int in_suspend __nosavedata;
+ 
++int hib_dbg_stop;
++module_param_named(dbg_stop, hib_dbg_stop, int, 0644);
++int hib_dbg_dev_limit;
++module_param_named(dbg_dev_limit, hib_dbg_dev_limit, int, 0644);
++int hib_post_dpm_active;
++atomic_t hib_post_work_cnt = ATOMIC_INIT(0);
++atomic_t hib_post_timer_cnt = ATOMIC_INIT(0);
++
++static void hib_beacon(int step)
++{
++	if (hib_dbg_stop == step) {
++		pr_emerg("HIB_BEACON: hit step %d, powering off\n", step);
++		machine_power_off();
++	}
++}
++
+ static char hibernate_compressor[CRYPTO_MAX_ALG_NAME] = CONFIG_HIBERNATION_DEF_COMP;
+ 
+ /*
+@@ -357,6 +388,8 @@
+ 	trace_suspend_resume(TPS("machine_suspend"), PM_EVENT_HIBERNATE, true);
+ 	error = swsusp_arch_suspend();
+ 	/* Restore control flow magically appears here */
++	if (!in_suspend)
++		hib_beacon(10);
+ 	restore_processor_state();
+ 	trace_suspend_resume(TPS("machine_suspend"), PM_EVENT_HIBERNATE, false);
+ 	if (error)
+@@ -371,13 +404,19 @@
+ 
+  Power_up:
+ 	syscore_resume();
++	if (!in_suspend)
++		hib_beacon(11);
+ 
+  Enable_irqs:
+ 	system_state = SYSTEM_RUNNING;
+ 	local_irq_enable();
++	if (!in_suspend)
++		hib_beacon(12);
+ 
+  Enable_cpus:
+ 	pm_sleep_enable_secondary_cpus();
++	if (!in_suspend)
++		hib_beacon(13);
+ 
+ 	/* Allow architectures to do nosmt-specific post-resume dances */
+ 	if (!in_suspend)
+@@ -386,8 +425,13 @@
   Platform_finish:
  	platform_finish(platform_mode);
  
@@ -1733,6 +2481,139 @@ diff -uNr a/kernel/power/hibernate.c b/kernel/power/hibernate.c
 +
  	dpm_resume_start(in_suspend ?
  		(error ? PMSG_RECOVER : PMSG_THAW) : PMSG_RESTORE);
++	if (!in_suspend)
++		hib_beacon(14);
+ 
+ 	return error;
+ }
+@@ -481,12 +525,21 @@
+ 
+ 	msg = in_suspend ? (error ? PMSG_RECOVER : PMSG_THAW) : PMSG_RESTORE;
+ 	dpm_resume(msg);
++	if (!in_suspend)
++		hib_beacon(15);
+ 
+ 	if (error || !in_suspend)
+ 		pm_restore_gfp_mask();
+ 
+ 	console_resume_all();
++	if (!in_suspend) {
++		atomic_set(&hib_post_work_cnt, 0);
++		atomic_set(&hib_post_timer_cnt, 0);
++		WRITE_ONCE(hib_post_dpm_active, 1);
++	}
+ 	dpm_complete(msg);
++	if (!in_suspend)
++		hib_beacon(16);
+ 
+  Close:
+ 	platform_end(platform_mode);
+@@ -517,11 +570,13 @@
+ {
+ 	int error;
+ 
++	hib_beacon(3);
+ 	error = dpm_suspend_end(PMSG_QUIESCE);
+ 	if (error) {
+ 		pr_err("Some devices failed to power down, aborting resume\n");
+ 		return error;
+ 	}
++	hib_beacon(4);
+ 
+ 	error = platform_pre_restore(platform_mode);
+ 	if (error)
+@@ -532,6 +587,7 @@
+ 	error = hibernate_resume_nonboot_cpu_disable();
+ 	if (error)
+ 		goto Enable_cpus;
++	hib_beacon(5);
+ 
+ 	local_irq_disable();
+ 	system_state = SYSTEM_SUSPEND;
+@@ -542,6 +598,7 @@
+ 
+ 	save_processor_state();
+ 	error = restore_highmem();
++	hib_beacon(6);
+ 	if (!error) {
+ 		error = swsusp_arch_resume();
+ 		/*
+@@ -594,9 +651,11 @@
+ {
+ 	int error;
+ 
++	hib_beacon(1);
+ 	pm_prepare_console();
+ 	console_suspend_all();
+ 	error = dpm_suspend_start(PMSG_QUIESCE);
++	hib_beacon(2);
+ 	if (!error) {
+ 		error = resume_target_kernel(platform_mode);
+ 		/*
+@@ -882,6 +941,7 @@
+ 	free_basic_memory_bitmaps();
+  Thaw:
+ 	unlock_device_hotplug();
++	hib_beacon(17);
+ 	if (snapshot_test) {
+ 		pm_pr_dbg("Checking hibernation image\n");
+ 		error = swsusp_check(false);
+@@ -889,20 +949,56 @@
+ 			error = load_image_and_restore();
+ 	}
+ 	thaw_processes();
++	if (hib_dbg_stop == 18) {
++		msleep(3000);
++		hib_beacon(18);
++	}
+ 
+ 	/* Don't bother checking whether freezer_test_done is true */
+ 	freezer_test_done = false;
+  Exit:
+ 	filesystems_thaw();
++	if (hib_dbg_stop == 24) {
++		msleep(3000);
++		hib_beacon(24);
++	}
+  Notify:
+ 	pm_notifier_call_chain(PM_POST_HIBERNATION);
++	if (hib_dbg_stop == 25) {
++		msleep(3000);
++		hib_beacon(25);
++	}
+  Restore:
+ 	pm_restore_console();
++	if (hib_dbg_stop == 19) {
++		msleep(3000);
++		hib_beacon(19);
++	}
+ 	hibernate_release();
+  Unlock:
++	WRITE_ONCE(hib_post_dpm_active, 0);
+ 	unlock_system_sleep(sleep_flags);
+ 	pr_info("hibernation exit\n");
+ 
++	if (hib_dbg_stop == 22) {
++		msleep(3000);
++		hib_beacon(22);
++	} else if (hib_dbg_stop == 23) {
++		int i;
++
++		for (i = 0; i < 300; i++) {
++			mdelay(10);
++			cond_resched();
++		}
++		hib_beacon(23);
++	} else if (hib_dbg_stop == 26) {
++		msleep(8000);
++		hib_beacon(26);
++	} else if (hib_dbg_stop == 27) {
++		msleep(30000);
++		hib_beacon(27);
++	}
++
+ 	return error;
+ }
  
 diff -uNr a/kernel/power/swap.c b/kernel/power/swap.c
 --- a/kernel/power/swap.c	2026-04-12 23:48:06.000000000 +0300
@@ -1749,7 +2630,7 @@ diff -uNr a/kernel/power/swap.c b/kernel/power/swap.c
  
 diff -uNr a/sound/soc/codecs/lpass-wsa-macro.c b/sound/soc/codecs/lpass-wsa-macro.c
 --- a/sound/soc/codecs/lpass-wsa-macro.c	2026-11-06 03:39:04.000000000 +0200
-+++ b/sound/soc/codecs/lpass-wsa-macro.c	2026-12-05 16:46:53.176354707 +0200
++++ b/sound/soc/codecs/lpass-wsa-macro.c	2026-12-05 15:07:44.562824549 +0200
 @@ -420,6 +420,7 @@
  	struct clk *dcodec;
  	struct clk *fsgen;
@@ -1758,7 +2639,60 @@ diff -uNr a/sound/soc/codecs/lpass-wsa-macro.c b/sound/soc/codecs/lpass-wsa-macr
  };
  #define to_wsa_macro(_hw) container_of(_hw, struct wsa_macro, hw)
  
-@@ -2890,6 +2891,15 @@
+@@ -1840,7 +1841,6 @@
+ 					 int event)
+ {
+ 	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
+-	unsigned int gain;
+ 	u16 gain_reg;
+ 	u16 reg;
+ 	struct wsa_macro *wsa = snd_soc_component_get_drvdata(component);
+@@ -1882,8 +1882,6 @@
+ 					CDC_WSA_RX_PGA_HALF_DB_MASK,
+ 					CDC_WSA_RX_PGA_HALF_DB_ENABLE);
+ 		}
+-		gain = snd_soc_component_read(component, gain_reg);
+-		snd_soc_component_write(component, gain_reg, gain);
+ 		wsa_macro_config_ear_spkr_gain(component, wsa,
+ 						event, gain_reg);
+ 		break;
+@@ -2067,7 +2065,7 @@
+ 	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+ 	struct wsa_macro *wsa = snd_soc_component_get_drvdata(component);
+ 
+-	ucontrol->value.enumerated.item[0] = wsa->ear_spkr_gain;
++	ucontrol->value.integer.value[0] = wsa->ear_spkr_gain;
+ 
+ 	return 0;
+ }
+@@ -2078,7 +2076,7 @@
+ 	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+ 	struct wsa_macro *wsa = snd_soc_component_get_drvdata(component);
+ 
+-	wsa->ear_spkr_gain =  ucontrol->value.enumerated.item[0];
++	wsa->ear_spkr_gain =  ucontrol->value.integer.value[0];
+ 
+ 	return 0;
+ }
+@@ -2091,7 +2089,7 @@
+ 				snd_soc_dapm_to_component(widget->dapm);
+ 	struct wsa_macro *wsa = snd_soc_component_get_drvdata(component);
+ 
+-	ucontrol->value.enumerated.item[0] =
++	ucontrol->value.integer.value[0] =
+ 			wsa->rx_port_value[widget->shift];
+ 	return 0;
+ }
+@@ -2104,7 +2102,7 @@
+ 				snd_soc_dapm_to_component(widget->dapm);
+ 	struct soc_enum *e = (struct soc_enum *)kcontrol->private_value;
+ 	struct snd_soc_dapm_update *update = NULL;
+-	u32 rx_port_value = ucontrol->value.enumerated.item[0];
++	u32 rx_port_value = ucontrol->value.integer.value[0];
+ 	u32 bit_input;
+ 	u32 aif_rst;
+ 	unsigned int dai_id;
+@@ -2890,6 +2888,15 @@
  	}
  
  	regcache_cache_only(wsa->regmap, false);
@@ -1774,7 +2708,7 @@ diff -uNr a/sound/soc/codecs/lpass-wsa-macro.c b/sound/soc/codecs/lpass-wsa-macr
  	regcache_sync(wsa->regmap);
  
  	return 0;
-@@ -2901,8 +2911,20 @@
+@@ -2901,8 +2908,20 @@
  	return ret;
  }
  

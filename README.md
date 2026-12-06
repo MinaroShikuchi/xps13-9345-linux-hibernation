@@ -58,6 +58,7 @@ xps13-9345-linux-hibernation/
 | **Wi-Fi 7 (`WCN7850`)** | `drivers/pci/controller/dwc/pcie-qcom.c`<br>`drivers/power/sequencing/pwrseq-qcom-wcn.c` | Adds `.freeze_noirq`/`.restore_noirq`, handles `pcie->pci->suspended` inside `resume_noirq`, and restores WCN GPIO output direction. |
 | **Bluetooth (`WCN7850`)** | `drivers/tty/serial/qcom_geni_serial.c` | Clears `port->setup` across `.freeze`/`.restore` so GENI UART14 re-initializes FIFO/DMA after 0W power-off. |
 | **Battery & ADSP** | `drivers/soc/qcom/smp2p.c`<br>`drivers/remoteproc/qcom_q6v5_pas.c` | Resyncs SMP2P state against UEFI's zeroed SMEM and triggers clean post-hibernation ADSP restart (`qcom-battmgr` + audio DSP). |
+| **SPMI PMIC & Thermal IRQs** | `drivers/spmi/spmi-pmic-arb.c`<br>`drivers/thermal/qcom/qcom-spmi-temp-alarm.c` | Restores SPMI IRQ trigger types (`QPNPINT_REG_SET_TYPE`) in `.restore_noirq` and re-initializes PMIC `temp-alarm` thresholds in `.restore` (prevents 3,500 Hz `temp-alarm` IRQ storm after 0W cold boot). |
 | **Audio (`LPASS` / `WSA8845`)** | `drivers/soc/qcom/apr.c`<br>`sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c`, `.h`, `q6prm-clocks.c`<br>`drivers/pinctrl/qcom/pinctrl-lpass-lpi.c`<br>`drivers/soundwire/qcom.c`<br>`sound/soc/codecs/lpass-wsa-macro.c`, `wsa884x.c` | Sets `adev->svc.callback` before `apr` probe, keeps `q6dsp` clocks persistent, restores 23 LPI pins + `WSA8845` reset lines, pulses WSA SWR reset, and defers SoundWire slave re-enumeration until `RPM_ACTIVE`. |
 
 ---
